@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Nhận Diện Khuôn Mặt</title>
+<title>ESP Face Box + Mouth Bar</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -12,46 +12,48 @@
     align-items: center;
     justify-content: center;
     min-height: 100vh;
-    background: #1a1a2e;
-    font-family: 'Segoe UI', sans-serif;
+    background: #0a0a0f;
+    font-family: 'Consolas', 'Courier New', monospace;
     color: #fff;
     overflow: hidden;
   }
-  h1 { margin-bottom: 12px; font-size: 20px; font-weight: 500; color: #4ade80; }
-  #status {
-    margin-bottom: 8px;
-    font-size: 14px;
-    color: #94a3b8;
-    height: 20px;
-  }
+  h1 { margin-bottom: 8px; font-size: 18px; color: #22c55e; letter-spacing: 2px; }
+  #status { margin-bottom: 8px; font-size: 12px; color: #64748b; height: 16px; }
   .video-wrap {
     position: relative;
-    border-radius: 12px;
+    border-radius: 8px;
     overflow: hidden;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    box-shadow: 0 0 40px rgba(34,197,94,0.3), 0 8px 32px rgba(0,0,0,0.8);
+    border: 1px solid #22c55e44;
     background: #000;
   }
-  video, canvas {
-    display: block;
-  }
-  video { transform: scaleX(-1); } /* lật gương cho tự nhiên */
+  video, canvas { display: block; }
+  video { transform: scaleX(-1); }
   canvas {
     position: absolute;
-    top: 0;
-    left: 0;
-    transform: scaleX(-1); /* lật canvas theo video */
+    top: 0; left: 0;
+    transform: scaleX(-1);
+    pointer-events: none;
+  }
+  #hud {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #22c55e;
+    letter-spacing: 1px;
   }
 </style>
 </head>
 <body>
 
-<h1>🎥 Nhận Diện Khuôn Mặt</h1>
-<div id="status">Đang tải model...</div>
+<h1>[ FACE ESP TRACKER ]</h1>
+<div id="status">Đang khởi tạo...</div>
 
 <div class="video-wrap">
   <video id="video" autoplay muted playsinline width="640" height="480"></video>
   <canvas id="overlay" width="640" height="480"></canvas>
 </div>
+
+<div id="hud">FACES: <span id="faceCount">0</span></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
 <script>
@@ -59,82 +61,264 @@ const video   = document.getElementById('video');
 const canvas  = document.getElementById('overlay');
 const ctx     = canvas.getContext('2d');
 const status  = document.getElementById('status');
+const faceCountEl = document.getElementById('faceCount');
 
-let detectionInterval = null;
-
-// Cấu hình
 const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
-const DETECT_INTERVAL_MS = 60; // ~16 FPS, đủ mượt mà không lag
-const BOX_COLOR = '#22c55e';   // xanh lá
-const BOX_LINE_WIDTH = 2;
-const BOX_PADDING = 8;         // khung nhỏ gọn sát mặt
+const DETECT_INTERVAL_MS = 50; // ~20 FPS
 
+// ================== TRACKING STATE ==================
+// Map: trackId -> { box, mouthOpen (0..1 smoothed), lastSeen, id }
+const tracks = new Map();
+let nextTrackId = 1;
+let nextLabelId = 1;
+const MAX_LABELS = 9999;            // Box 1 -> Box 9999
+const TRACK_TIMEOUT_MS = 800;       // mất dấu > 800ms thì xoá track
+const LABEL_FREE_TIMEOUT = 1500;    // nhãn được tái sử dụng sau 1.5s
+
+// IoU để match box giữa các frame
+function iou(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.width, b.x + b.width);
+  const y2 = Math.min(a.y + a.height, b.y + b.height);
+  const iw = Math.max(0, x2 - x1);
+  const ih = Math.max(0, y2 - y1);
+  const inter = iw * ih;
+  const ua = a.width * a.height + b.width * b.height - inter;
+  return ua <= 0 ? 0 : inter / ua;
+}
+
+// ================== MOUTH OPEN DETECTION ==================
+// Ước lượng độ mở miệng từ vùng dưới khuôn mặt (không cần landmarks)
+// Dùng độ sáng/tương phản theo hàng ngang để đo khe miệng.
+const mouthCanvas = document.createElement('canvas');
+mouthCanvas.width = 64;
+mouthCanvas.height = 32;
+const mctx = mouthCanvas.getContext('2d', { willReadFrequently: true });
+
+function estimateMouthOpen(videoEl, box) {
+  // Vùng miệng: nửa dưới khuôn mặt
+  const mx = box.x + box.width * 0.25;
+  const my = box.y + box.height * 0.60;
+  const mw = box.width * 0.5;
+  const mh = box.height * 0.30;
+
+  if (mw < 4 || mh < 3) return 0;
+
+  try {
+    mctx.drawImage(videoEl, mx, my, mw, mh, 0, 0, 64, 32);
+  } catch (e) { return 0; }
+
+  const data = mctx.getImageData(0, 0, 64, 32).data;
+
+  // Với mỗi hàng: tính độ sáng trung bình
+  const rowLum = new Float32Array(32);
+  for (let y = 0; y < 32; y++) {
+    let sum = 0;
+    for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4;
+      sum += 0.299*data[i] + 0.587*data[i+1] + 0.114*data[i+2];
+    }
+    rowLum[y] = sum / 64;
+  }
+
+  // Tìm hàng tối nhất (miệng mở -> khe tối)
+  let minLum = Infinity, minRow = 16;
+  for (let y = 4; y < 28; y++) {
+    if (rowLum[y] < minLum) { minLum = rowLum[y]; minRow = y; }
+  }
+
+  // Đo độ tương phản: hàng tối nhất so với trung bình trên/dưới
+  const above = rowLum[Math.max(0, minRow - 4)] || 0;
+  const below = rowLum[Math.min(31, minRow + 4)] || 0;
+  const avgAround = (above + below) / 2;
+  const contrast = Math.max(0, avgAround - minLum) / 128;
+
+  // Chuẩn hoá 0..1
+  return Math.min(1, contrast * 2.2);
+}
+
+// ================== DRAW ==================
+function drawESPBox(box, label, mouthOpen) {
+  const x = box.x;
+  const y = box.y;
+  const w = box.width;
+  const h = box.height;
+
+  // ---- Khung chữ nhật full, xanh lá, glow ----
+  ctx.save();
+  ctx.strokeStyle = '#22c55e';
+  ctx.lineWidth = 1.5;
+  ctx.shadowColor = '#22c55e';
+  ctx.shadowBlur = 10;
+  ctx.strokeRect(x, y, w, h);
+
+  // Góc nhấn mạnh (corner accent) — style ESP
+  const c = Math.min(w, h) * 0.18;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  // TL
+  ctx.moveTo(x, y + c); ctx.lineTo(x, y); ctx.lineTo(x + c, y);
+  // TR
+  ctx.moveTo(x + w - c, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + c);
+  // BR
+  ctx.moveTo(x + w, y + h - c); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w - c, y + h);
+  // BL
+  ctx.moveTo(x + c, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - c);
+  ctx.stroke();
+  ctx.restore();
+
+  // ---- Label: "BOX 1" ----
+  const labelText = 'BOX ' + label;
+  ctx.save();
+  ctx.font = 'bold 12px Consolas, monospace';
+  const tw = ctx.measureText(labelText).width;
+  const lx = x;
+  const ly = y - 6;
+  // nền label
+  ctx.fillStyle = 'rgba(34,197,94,0.15)';
+  ctx.fillRect(lx, ly - 14, tw + 10, 16);
+  ctx.strokeStyle = '#22c55e';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(lx, ly - 14, tw + 10, 16);
+  // chữ
+  ctx.fillStyle = '#4ade80';
+  ctx.fillText(labelText, lx + 5, ly - 2);
+  ctx.restore();
+
+  // ---- Thanh ngang miệng (dao động theo độ mở miệng) ----
+  // Vị trí thanh: ngay dưới box (hoặc giữa miệng)
+  const barW = Math.max(20, w * 0.6);
+  const barX = x + (w - barW) / 2;
+  const barY = y + h - 8;  // gần đáy box
+
+  // Nền thanh (xám tối)
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(barX - 1, barY - 2, barW + 2, 6);
+  ctx.strokeStyle = 'rgba(34,197,94,0.4)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX - 1, barY - 2, barW + 2, 6);
+
+  // Thanh fill — chiều rộng theo mouthOpen
+  const fillW = barW * mouthOpen;
+  const gradient = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+  gradient.addColorStop(0, '#22c55e');
+  gradient.addColorStop(0.5, '#facc15');
+  gradient.addColorStop(1, '#ef4444');
+  ctx.fillStyle = gradient;
+  ctx.shadowColor = mouthOpen > 0.5 ? '#ef4444' : '#22c55e';
+  ctx.shadowBlur = 8;
+  ctx.fillRect(barX, barY, fillW, 2);
+  ctx.restore();
+
+  // ---- Chỉ số % miệng ----
+  ctx.save();
+  ctx.font = '10px Consolas, monospace';
+  ctx.fillStyle = mouthOpen > 0.5 ? '#f87171' : '#4ade80';
+  ctx.fillText((mouthOpen * 100).toFixed(0) + '%', barX + barW + 4, barY + 3);
+  ctx.restore();
+}
+
+// ================== MAIN LOOP ==================
 async function init() {
   try {
-    status.textContent = 'Đang tải model nhận diện...';
-
-    // Chỉ dùng TinyFaceDetector: nhẹ, nhanh, không lag
+    status.textContent = 'Đang tải model...';
     await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
 
     status.textContent = 'Đang mở camera...';
     await startCamera();
 
-    status.textContent = '✅ Sẵn sàng — đưa mặt vào khung hình';
-
-    // Cấu hình detector tối ưu tốc độ
+    status.textContent = '✅ Sẵn sàng — tracking tối đa 9999 khuôn mặt';
     const options = new faceapi.TinyFaceDetectorOptions({
-      inputSize: 224,      // 224 là điểm cân bằng tốt giữa tốc độ & độ chính xác
-      scoreThreshold: 0.5
+      inputSize: 320,   // 320 để bắt được nhiều mặt & chính xác hơn
+      scoreThreshold: 0.45
     });
 
-    // Vòng lặp detect riêng, dùng setTimeout để tránh chồng chéo
     let running = true;
-    async function detectLoop() {
+    const loop = async () => {
       if (!running) return;
       try {
-        // Chỉ detect, KHÔNG landmarks -> nhanh hơn nhiều
-        const detections = await faceapi.detectAllFaces(video, options);
+        const dets = await faceapi.detectAllFaces(video, options);
+        const now = performance.now();
 
-        // Xoá canvas & vẽ khung
+        // Match detections với tracks hiện có (IoU greedy)
+        const usedDets = new Array(dets.length).fill(false);
+        const matchedTracks = new Set();
+
+        // Greedy matching: sort tracks theo lastSeen mới nhất
+        const trackList = [...tracks.entries()];
+        for (const [tid, tr] of trackList) {
+          let bestIou = 0.25, bestIdx = -1;
+          for (let i = 0; i < dets.length; i++) {
+            if (usedDets[i]) continue;
+            const v = iou(tr.box, dets[i].box);
+            if (v > bestIou) { bestIou = v; bestIdx = i; }
+          }
+          if (bestIdx >= 0) {
+            usedDets[bestIdx] = true;
+            matchedTracks.add(tid);
+            // Cập nhật box (làm mượt nhẹ để không giật)
+            const oldBox = tr.box;
+            const nb = dets[bestIdx].box;
+            tr.box = {
+              x: oldBox.x * 0.4 + nb.x * 0.6,
+              y: oldBox.y * 0.4 + nb.y * 0.6,
+              width: oldBox.width * 0.4 + nb.width * 0.6,
+              height: oldBox.height * 0.4 + nb.height * 0.6
+            };
+            tr.lastSeen = now;
+          }
+        }
+
+        // Detection mới -> tạo track mới
+        for (let i = 0; i < dets.length; i++) {
+          if (usedDets[i]) continue;
+          const nb = dets[i].box;
+          const tid = nextTrackId++;
+          tracks.set(tid, {
+            box: { ...nb },
+            lastSeen: now,
+            mouth: 0,
+            label: allocateLabel()
+          });
+          matchedTracks.add(tid);
+        }
+
+        // Xoá track cũ
+        for (const [tid, tr] of tracks) {
+          if (now - tr.lastSeen > TRACK_TIMEOUT_MS) {
+            tracks.delete(tid);
+          }
+        }
+
+        // Cập nhật mouthOpen cho từng track
+        for (const tr of tracks.values()) {
+          const raw = estimateMouthOpen(video, tr.box);
+          // Smooth + hysteresis để thanh không nhảy loạn
+          tr.mouth = tr.mouth * 0.7 + raw * 0.3;
+          if (tr.mouth < 0.03) tr.mouth = 0;
+        }
+
+        // ---- VẼ ----
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-        if (detections.length > 0) {
-          ctx.strokeStyle = BOX_COLOR;
-          ctx.lineWidth = BOX_LINE_WIDTH;
-          ctx.shadowColor = BOX_COLOR;
-          ctx.shadowBlur = 8;
-
-          for (const det of detections) {
-            const box = det.box;
-
-            // Khung nhỏ gọn: thu nhỏ box bằng padding âm (âm = vào trong)
-            const x = box.x + BOX_PADDING;
-            const y = box.y + BOX_PADDING;
-            const w = box.width  - BOX_PADDING * 2;
-            const h = box.height - BOX_PADDING * 2;
-
-            if (w > 0 && h > 0) {
-              drawCornerBox(x, y, w, h);
-            }
-          }
-          ctx.shadowBlur = 0;
+        // Sắp xếp theo label để vẽ ổn định
+        const sortedTracks = [...tracks.values()].sort((a,b) => a.label - b.label);
+        for (const tr of sortedTracks) {
+          drawESPBox(tr.box, tr.label, tr.mouth);
         }
+
+        faceCountEl.textContent = tracks.size;
+
       } catch (e) {
-        console.warn('Detect lỗi:', e);
+        console.warn('Detect error:', e);
       }
+      if (running) setTimeout(loop, DETECT_INTERVAL_MS);
+    };
 
-      // Lên lịch vòng lặp kế tiếp — KHÔNG dùng setInterval để tránh dồn
-      if (running) {
-        setTimeout(detectLoop, DETECT_INTERVAL_MS);
-      }
-    }
-
-    // Đợi video thực sự phát
-    if (video.readyState >= 2) {
-      detectLoop();
-    } else {
-      video.addEventListener('loadeddata', detectLoop, { once: true });
-    }
+    if (video.readyState >= 2) loop();
+    else video.addEventListener('loadeddata', loop, { once: true });
 
     window.addEventListener('beforeunload', () => { running = false; });
 
@@ -144,50 +328,40 @@ async function init() {
   }
 }
 
-// Vẽ khung vuông góc xanh lá (style góc, nhỏ gọn)
-function drawCornerBox(x, y, w, h) {
-  const corner = Math.min(w, h) * 0.25; // độ dài góc = 25% cạnh nhỏ
-
-  ctx.beginPath();
-  // Góc trên trái
-  ctx.moveTo(x, y + corner);
-  ctx.lineTo(x, y);
-  ctx.lineTo(x + corner, y);
-  // Góc trên phải
-  ctx.moveTo(x + w - corner, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + corner);
-  // Góc dưới phải
-  ctx.moveTo(x + w, y + h - corner);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + w - corner, y + h);
-  // Góc dưới trái
-  ctx.moveTo(x + corner, y + h);
-  ctx.lineTo(x, y + h);
-  ctx.lineTo(x, y + h - corner);
-  ctx.stroke();
+// Cấp phát nhãn Box 1 -> Box 9999 (tái sử dụng nhãn đã giải phóng)
+const labelPool = [];
+let labelCounter = 1;
+function allocateLabel() {
+  if (labelPool.length > 0) return labelPool.shift();
+  if (labelCounter > MAX_LABELS) labelCounter = 1; // wrap
+  return labelCounter++;
 }
+
+// Giải phóng nhãn khi track chết (gọi trong vòng xoá track)
+const _origDelete = tracks.delete.bind(tracks);
+tracks.delete = function(key) {
+  const tr = this.get(key);
+  if (tr && tr.label) labelPool.push(tr.label);
+  return _origDelete(key);
+};
 
 async function startCamera() {
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
-      width:  { ideal: 640 },
+      width: { ideal: 640 },
       height: { ideal: 480 },
       facingMode: 'user',
-      frameRate: { ideal: 30, max: 30 } // giới hạn fps để không lag
+      frameRate: { ideal: 30, max: 30 }
     },
     audio: false
   });
-
   video.srcObject = stream;
   await video.play();
-
-  // Đảm bảo canvas khớp kích thước video thực
   const sync = () => {
     if (video.videoWidth && video.videoHeight) {
-      canvas.width  = video.videoWidth;
+      canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
-      canvas.style.width  = video.clientWidth + 'px';
+      canvas.style.width = video.clientWidth + 'px';
       canvas.style.height = video.clientHeight + 'px';
     }
   };
