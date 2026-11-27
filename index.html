@@ -1,0 +1,323 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NCB AI FACE SCAN</title>
+
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#080d18;color:#fff;
+ font-family:Arial,sans-serif;padding:16px;
+}
+.container{max-width:650px;margin:auto}
+h1{text-align:center;color:#27aaff;font-size:25px}
+.subtitle{text-align:center;color:#8fa9c5}
+.camera{
+ position:relative;width:100%;overflow:hidden;
+ border:1px solid #168cff;border-radius:16px;
+ background:#000;margin-top:20px;
+}
+video{
+ display:block;width:100%;height:auto;
+ min-height:300px;object-fit:cover;
+}
+canvas{
+ position:absolute;inset:0;width:100%;
+ height:100%;pointer-events:none;
+}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}
+button,select{
+ flex:1;min-width:110px;padding:13px;
+ border:0;border-radius:9px;
+ background:#087fe8;color:white;font-weight:bold;
+}
+button.stop{background:#dc3545}
+button:disabled{opacity:.5}
+.panel{
+ background:#111d30;border:1px solid #203b5b;
+ border-radius:13px;padding:15px;margin-top:15px;
+}
+.grid{
+ display:grid;grid-template-columns:1fr 1fr;gap:10px;
+}
+.item{
+ background:#1a2b43;padding:13px;border-radius:9px;
+}
+.value{font-size:23px;color:#31b7ff;font-weight:bold}
+.small{font-size:12px;color:#91a8c0}
+#status{color:#50d6a0;text-align:center}
+#report{white-space:pre-line;line-height:1.6}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<h1>NCB AI FACE SCAN</h1>
+<p class="subtitle">MULTI DEVICE FACIAL SCANNER</p>
+
+<div class="camera">
+<video id="video" autoplay muted playsinline></video>
+<canvas id="overlay"></canvas>
+</div>
+
+<p id="status">Camera chưa được bật</p>
+
+<div class="controls">
+<button onclick="startCamera()">BẬT CAMERA</button>
+<button class="stop" onclick="stopCamera()">TẮT CAMERA</button>
+<button onclick="capture()">CHỤP ẢNH</button>
+</div>
+
+<div class="controls">
+<select id="cameraList" onchange="switchCamera()">
+<option value="">Chọn camera</option>
+</select>
+<button onclick="analyze()">PHÂN TÍCH MỤN</button>
+</div>
+
+<div class="panel">
+<h3>FACE ESP DETECTION</h3>
+<div id="faceStatus">Đang chờ nhận diện...</div>
+<div class="small">
+Khung mặt và điểm đánh dấu sẽ hiển thị khi mô hình nhận diện hoạt động.
+</div>
+</div>
+
+<div class="panel">
+<h3>AI SKIN ANALYSIS</h3>
+<div class="grid">
+<div class="item">
+<div class="small">Vùng nghi ngờ</div>
+<div class="value" id="acne">--</div>
+</div>
+<div class="item">
+<div class="small">Độ phủ vùng nghi ngờ</div>
+<div class="value" id="coverage">--</div>
+</div>
+<div class="item">
+<div class="small">Chất lượng ảnh</div>
+<div class="value" id="quality">--</div>
+</div>
+<div class="item">
+<div class="small">Trạng thái</div>
+<div class="value" id="result">--</div>
+</div>
+</div>
+<div id="report" class="small"></div>
+</div>
+
+<canvas id="photo" hidden></canvas>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+
+<script>
+const video=document.getElementById("video");
+const canvas=document.getElementById("overlay");
+const ctx=canvas.getContext("2d");
+const statusText=document.getElementById("status");
+const faceStatus=document.getElementById("faceStatus");
+const cameraList=document.getElementById("cameraList");
+
+let stream=null;
+let faceMesh=null;
+let scanning=false;
+let busy=false;
+let lastLandmarks=null;
+
+async function startCamera(deviceId=""){
+ try{
+  stopCamera();
+
+  if(!navigator.mediaDevices?.getUserMedia){
+   throw new Error("Trình duyệt không hỗ trợ camera hoặc cần HTTPS");
+  }
+
+  stream=await navigator.mediaDevices.getUserMedia({
+   audio:false,
+   video:{
+    ...(deviceId?{deviceId:{exact:deviceId}}:
+    {facingMode:{ideal:"user"}}),
+    width:{ideal:1280},
+    height:{ideal:720}
+   }
+  });
+
+  video.srcObject=stream;
+  await video.play();
+
+  scanning=true;
+  statusText.textContent="Camera đang hoạt động";
+  await loadCameras();
+  await initAI();
+
+ }catch(e){
+  statusText.textContent="Lỗi: "+e.message;
+ }
+}
+
+function stopCamera(){
+ scanning=false;
+ if(stream){
+  stream.getTracks().forEach(t=>t.stop());
+  stream=null;
+ }
+ video.srcObject=null;
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ faceStatus.textContent="Camera đã tắt";
+ statusText.textContent="Camera chưa bật";
+}
+
+async function loadCameras(){
+ const list=await navigator.mediaDevices.enumerateDevices();
+ cameraList.innerHTML="";
+
+ list.filter(x=>x.kind==="videoinput").forEach((cam,i)=>{
+  let op=document.createElement("option");
+  op.value=cam.deviceId;
+  op.textContent=cam.label||"Camera "+(i+1);
+  cameraList.appendChild(op);
+ });
+
+ if(stream){
+  cameraList.value=
+   stream.getVideoTracks()[0].getSettings().deviceId;
+ }
+}
+
+async function switchCamera(){
+ if(cameraList.value){
+  await startCamera(cameraList.value);
+ }
+}
+
+async function initAI(){
+ if(!faceMesh){
+  if(typeof FaceMesh==="undefined"){
+   faceStatus.textContent="Không tải được AI Face Mesh";
+   return;
+  }
+
+  faceMesh=new FaceMesh({
+   locateFile:(file)=>
+    "https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/"+file
+  });
+
+  faceMesh.setOptions({
+   maxNumFaces:1,
+   refineLandmarks:true,
+   minDetectionConfidence:0.5,
+   minTrackingConfidence:0.5
+  });
+
+  faceMesh.onResults(onResults);
+ }
+
+ if(scanning) requestAnimationFrame(detect);
+}
+
+async function detect(){
+ if(!scanning||!stream)return;
+
+ if(!busy&&video.readyState>=2){
+  busy=true;
+  try{
+   await faceMesh.send({image:video});
+  }catch(e){
+   console.log(e);
+  }
+  busy=false;
+ }
+
+ if(scanning) requestAnimationFrame(detect);
+}
+
+function onResults(results){
+ canvas.width=video.videoWidth;
+ canvas.height=video.videoHeight;
+
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+
+ if(!results.multiFaceLandmarks||
+    !results.multiFaceLandmarks.length){
+  lastLandmarks=null;
+  faceStatus.textContent="Chưa tìm thấy khuôn mặt";
+  return;
+ }
+
+ const points=results.multiFaceLandmarks[0];
+ lastLandmarks=points;
+
+ let xs=points.map(p=>p.x*canvas.width);
+ let ys=points.map(p=>p.y*canvas.height);
+
+ let x1=Math.min(...xs),x2=Math.max(...xs);
+ let y1=Math.min(...ys),y2=Math.max(...ys);
+
+ ctx.strokeStyle="#00d9ff";
+ ctx.lineWidth=3;
+ ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+
+ ctx.fillStyle="#00eaff";
+ for(let i=0;i<points.length;i+=5){
+  ctx.beginPath();
+  ctx.arc(points[i].x*canvas.width,
+          points[i].y*canvas.height,2,0,Math.PI*2);
+  ctx.fill();
+ }
+
+ ctx.fillStyle="#00eaff";
+ ctx.font="bold 17px Arial";
+ ctx.fillText("FACE DETECTED",x1,Math.max(20,y1-10));
+
+ faceStatus.textContent="Đã nhận diện khuôn mặt";
+}
+
+function capture(){
+ if(!stream){
+  alert("Hãy bật camera trước");
+  return;
+ }
+
+ const photo=document.getElementById("photo");
+ photo.width=video.videoWidth;
+ photo.height=video.videoHeight;
+ photo.getContext("2d").drawImage(
+  video,0,0,photo.width,photo.height
+ );
+
+ const a=document.createElement("a");
+ a.href=photo.toDataURL("image/png");
+ a.download="NCB-FACE-SCAN.png";
+ a.click();
+}
+
+function analyze(){
+ if(!stream){
+  alert("Hãy bật camera trước");
+  return;
+ }
+
+ if(!lastLandmarks){
+  alert("Chưa nhận diện được khuôn mặt");
+  return;
+ }
+
+ document.getElementById("acne").textContent="N/A";
+ document.getElementById("coverage").textContent="N/A";
+ document.getElementById("quality").textContent="Đã nhận diện";
+ document.getElementById("result").textContent="Chờ AI";
+
+ document.getElementById("report").textContent=
+ "Đã nhận diện khuôn mặt thành công.\n"+
+ "Mô hình hiện tại chỉ xác định khuôn mặt và điểm mốc.\n"+
+ "Chưa có mô hình AI chuyên phân tích mụn nên không thể đưa ra số lượng mụn đáng tin cậy.";
+}
+</script>
+</body>
+</html>
