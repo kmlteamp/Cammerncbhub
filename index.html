@@ -1,440 +1,201 @@
-
 <!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NCB AI BODY FACE SCAN</title>
-
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js"></script>
-
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nhận Diện Khuôn Mặt</title>
 <style>
-*{box-sizing:border-box}
-body{
- margin:0;background:#070b14;color:#fff;
- font-family:Arial,sans-serif;padding:14px;
-}
-.container{max-width:700px;margin:auto}
-h1{text-align:center;color:#00c8ff;font-size:25px}
-.sub{text-align:center;color:#829bb5;font-size:12px}
-.camera{
- position:relative;width:100%;background:#000;
- border:1px solid #00aaff;border-radius:15px;
- overflow:hidden;margin-top:18px;
-}
-video{width:100%;display:block;min-height:300px}
-canvas{
- position:absolute;left:0;top:0;width:100%;
- height:100%;pointer-events:none;
-}
-.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-button,select{
- flex:1;min-width:100px;padding:13px;
- border:0;border-radius:9px;
- background:#087fe8;color:white;font-weight:bold;
-}
-.stop{background:#d83b4b}
-.panel{
- margin-top:14px;padding:15px;
- border:1px solid #1d3d5b;
- background:#101b2c;border-radius:12px;
-}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.item{background:#192b41;padding:12px;border-radius:9px}
-.value{color:#00caff;font-size:20px;font-weight:bold}
-.small{color:#91a8c0;font-size:12px;line-height:1.6}
-#status{color:#36dfac;text-align:center}
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    background: #1a1a2e;
+    font-family: 'Segoe UI', sans-serif;
+    color: #fff;
+    overflow: hidden;
+  }
+  h1 { margin-bottom: 12px; font-size: 20px; font-weight: 500; color: #4ade80; }
+  #status {
+    margin-bottom: 8px;
+    font-size: 14px;
+    color: #94a3b8;
+    height: 20px;
+  }
+  .video-wrap {
+    position: relative;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+    background: #000;
+  }
+  video, canvas {
+    display: block;
+  }
+  video { transform: scaleX(-1); } /* lật gương cho tự nhiên */
+  canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform: scaleX(-1); /* lật canvas theo video */
+  }
 </style>
 </head>
-
 <body>
-<div class="container">
 
-<h1>NCB AI SCANNER</h1>
-<p class="sub">BODY TRACKING • FACE MESH • SKIN SCAN</p>
+<h1>🎥 Nhận Diện Khuôn Mặt</h1>
+<div id="status">Đang tải model...</div>
 
-<div class="camera">
-<video id="video" autoplay muted playsinline></video>
-<canvas id="screen"></canvas>
-</div>
-
-<p id="status">Đang chờ camera...</p>
-
-<div class="controls">
-<button onclick="startCamera()">BẬT CAMERA</button>
-<button class="stop" onclick="stopCamera()">TẮT CAMERA</button>
+<div class="video-wrap">
+  <video id="video" autoplay muted playsinline width="640" height="480"></video>
+  <canvas id="overlay" width="640" height="480"></canvas>
 </div>
 
-<div class="controls">
-<select id="cameraList" onchange="switchCamera()">
-<option value="">Chọn camera</option>
-</select>
-<button onclick="capture()">CHỤP ẢNH</button>
-</div>
-
-<div class="panel">
-<h3>ESP BODY TRACKING</h3>
-<div class="grid">
-<div class="item">
-<div class="small">Nhận diện cơ thể</div>
-<div class="value" id="body">--</div>
-</div>
-<div class="item">
-<div class="small">Khớp cơ thể</div>
-<div class="value" id="joints">0</div>
-</div>
-</div>
-</div>
-
-<div class="panel">
-<h3>ESP FACE TRACKING</h3>
-<div class="grid">
-<div class="item">
-<div class="small">Khuôn mặt</div>
-<div class="value" id="face">--</div>
-</div>
-<div class="item">
-<div class="small">Điểm khuôn mặt</div>
-<div class="value" id="points">0</div>
-</div>
-</div>
-</div>
-
-<div class="panel">
-<h3>AI SKIN SCAN</h3>
-<div class="grid">
-<div class="item">
-<div class="small">Vùng nghi ngờ có mụn</div>
-<div class="value" id="acne">Chưa có</div>
-</div>
-<div class="item">
-<div class="small">Phân tích da</div>
-<div class="value" id="skin">Chờ AI</div>
-</div>
-</div>
-<p class="small">
-Chưa tích hợp mô hình chuyên phân tích mụn.
-Các chỉ số mụn sẽ không được tự tạo hoặc suy đoán.
-</p>
-</div>
-
-<div class="panel">
-<h3>TRẠNG THÁI HỆ THỐNG</h3>
-<p class="small" id="info">AI chưa khởi động.</p>
-</div>
-
-</div>
-
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
 <script>
-const video=document.getElementById("video");
-const canvas=document.getElementById("screen");
-const ctx=canvas.getContext("2d");
-const statusText=document.getElementById("status");
-const cameraList=document.getElementById("cameraList");
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('overlay');
+const ctx     = canvas.getContext('2d');
+const status  = document.getElementById('status');
 
-let stream=null;
-let faceAI=null;
-let poseAI=null;
-let running=false;
-let busy=false;
-let facePoints=null;
-let posePoints=null;
-let oldFace=null;
-let oldPose=null;
-let lastTime=0;
+let detectionInterval = null;
 
-const fpsLimit=15;
-const alpha=0.55;
+// Cấu hình
+const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+const DETECT_INTERVAL_MS = 60; // ~16 FPS, đủ mượt mà không lag
+const BOX_COLOR = '#22c55e';   // xanh lá
+const BOX_LINE_WIDTH = 2;
+const BOX_PADDING = 8;         // khung nhỏ gọn sát mặt
 
-function smooth(current,previous){
- if(!current)return null;
- if(!previous||previous.length!==current.length)
-  return current.map(p=>({...p}));
+async function init() {
+  try {
+    status.textContent = 'Đang tải model nhận diện...';
 
- return current.map((p,i)=>({
-  ...p,
-  x:previous[i].x*(1-alpha)+p.x*alpha,
-  y:previous[i].y*(1-alpha)+p.y*alpha
- }));
-}
+    // Chỉ dùng TinyFaceDetector: nhẹ, nhanh, không lag
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
 
-function resizeCanvas(){
- if(video.videoWidth){
-  canvas.width=video.videoWidth;
-  canvas.height=video.videoHeight;
- }
-}
+    status.textContent = 'Đang mở camera...';
+    await startCamera();
 
-async function startCamera(deviceId=""){
- try{
-  stopCamera();
+    status.textContent = '✅ Sẵn sàng — đưa mặt vào khung hình';
 
-  if(!navigator.mediaDevices?.getUserMedia){
-   throw Error("Camera cần HTTPS và trình duyệt hỗ trợ");
+    // Cấu hình detector tối ưu tốc độ
+    const options = new faceapi.TinyFaceDetectorOptions({
+      inputSize: 224,      // 224 là điểm cân bằng tốt giữa tốc độ & độ chính xác
+      scoreThreshold: 0.5
+    });
+
+    // Vòng lặp detect riêng, dùng setTimeout để tránh chồng chéo
+    let running = true;
+    async function detectLoop() {
+      if (!running) return;
+      try {
+        // Chỉ detect, KHÔNG landmarks -> nhanh hơn nhiều
+        const detections = await faceapi.detectAllFaces(video, options);
+
+        // Xoá canvas & vẽ khung
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (detections.length > 0) {
+          ctx.strokeStyle = BOX_COLOR;
+          ctx.lineWidth = BOX_LINE_WIDTH;
+          ctx.shadowColor = BOX_COLOR;
+          ctx.shadowBlur = 8;
+
+          for (const det of detections) {
+            const box = det.box;
+
+            // Khung nhỏ gọn: thu nhỏ box bằng padding âm (âm = vào trong)
+            const x = box.x + BOX_PADDING;
+            const y = box.y + BOX_PADDING;
+            const w = box.width  - BOX_PADDING * 2;
+            const h = box.height - BOX_PADDING * 2;
+
+            if (w > 0 && h > 0) {
+              drawCornerBox(x, y, w, h);
+            }
+          }
+          ctx.shadowBlur = 0;
+        }
+      } catch (e) {
+        console.warn('Detect lỗi:', e);
+      }
+
+      // Lên lịch vòng lặp kế tiếp — KHÔNG dùng setInterval để tránh dồn
+      if (running) {
+        setTimeout(detectLoop, DETECT_INTERVAL_MS);
+      }
+    }
+
+    // Đợi video thực sự phát
+    if (video.readyState >= 2) {
+      detectLoop();
+    } else {
+      video.addEventListener('loadeddata', detectLoop, { once: true });
+    }
+
+    window.addEventListener('beforeunload', () => { running = false; });
+
+  } catch (err) {
+    console.error(err);
+    status.textContent = '❌ Lỗi: ' + err.message;
   }
+}
 
-  stream=await navigator.mediaDevices.getUserMedia({
-   audio:false,
-   video:{
-    ...(deviceId
-     ?{deviceId:{exact:deviceId}}
-     :{facingMode:{ideal:"user"}}),
-    width:{ideal:1280},
-    height:{ideal:720},
-    frameRate:{ideal:30,max:30}
-   }
+// Vẽ khung vuông góc xanh lá (style góc, nhỏ gọn)
+function drawCornerBox(x, y, w, h) {
+  const corner = Math.min(w, h) * 0.25; // độ dài góc = 25% cạnh nhỏ
+
+  ctx.beginPath();
+  // Góc trên trái
+  ctx.moveTo(x, y + corner);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + corner, y);
+  // Góc trên phải
+  ctx.moveTo(x + w - corner, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + corner);
+  // Góc dưới phải
+  ctx.moveTo(x + w, y + h - corner);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w - corner, y + h);
+  // Góc dưới trái
+  ctx.moveTo(x + corner, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x, y + h - corner);
+  ctx.stroke();
+}
+
+async function startCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: {
+      width:  { ideal: 640 },
+      height: { ideal: 480 },
+      facingMode: 'user',
+      frameRate: { ideal: 30, max: 30 } // giới hạn fps để không lag
+    },
+    audio: false
   });
 
-  video.srcObject=stream;
+  video.srcObject = stream;
   await video.play();
 
-  resizeCanvas();
-  running=true;
-  statusText.textContent="CAMERA ĐANG HOẠT ĐỘNG";
-
-  await loadCameras();
-  await initAI();
-
-  requestAnimationFrame(loop);
-
- }catch(e){
-  statusText.textContent="LỖI: "+e.message;
-  document.getElementById("info").textContent=
-   "Kiểm tra quyền camera, HTTPS và kết nối Internet.";
- }
+  // Đảm bảo canvas khớp kích thước video thực
+  const sync = () => {
+    if (video.videoWidth && video.videoHeight) {
+      canvas.width  = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.style.width  = video.clientWidth + 'px';
+      canvas.style.height = video.clientHeight + 'px';
+    }
+  };
+  video.addEventListener('loadedmetadata', sync);
+  sync();
 }
 
-async function loadCameras(){
- const list=await navigator.mediaDevices.enumerateDevices();
- cameraList.innerHTML="";
-
- list.filter(d=>d.kind==="videoinput").forEach((d,i)=>{
-  const op=document.createElement("option");
-  op.value=d.deviceId;
-  op.textContent=d.label||"Camera "+(i+1);
-  cameraList.appendChild(op);
- });
-
- if(stream){
-  cameraList.value=
-   stream.getVideoTracks()[0].getSettings().deviceId;
- }
-}
-
-async function switchCamera(){
- if(cameraList.value){
-  await startCamera(cameraList.value);
- }
-}
-
-async function initAI(){
- if(!faceAI){
-  faceAI=new FaceMesh({
-   locateFile:file=>
-    "https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/"+file
-  });
-
-  faceAI.setOptions({
-   maxNumFaces:1,
-   refineLandmarks:true,
-   minDetectionConfidence:0.5,
-   minTrackingConfidence:0.5
-  });
-
-  faceAI.onResults(result=>{
-   const raw=result.multiFaceLandmarks?.[0]||null;
-   facePoints=smooth(raw,oldFace);
-   oldFace=facePoints;
-   drawAll();
-   updateFace();
-  });
- }
-
- if(!poseAI){
-  poseAI=new Pose({
-   locateFile:file=>
-    "https://cdn.jsdelivr.net/npm/@mediapipe/pose/"+file
-  });
-
-  poseAI.setOptions({
-   modelComplexity:0,
-   smoothLandmarks:true,
-   enableSegmentation:false,
-   minDetectionConfidence:0.5,
-   minTrackingConfidence:0.5
-  });
-
-  poseAI.onResults(result=>{
-   const raw=result.poseLandmarks||null;
-   posePoints=smooth(raw,oldPose);
-   oldPose=posePoints;
-   drawAll();
-   updateBody();
-  });
- }
-
- document.getElementById("info").textContent=
-  "Face Mesh và Pose Landmarker đã sẵn sàng.";
-}
-
-async function loop(time){
- if(!running)return;
-
- if(time-lastTime>=1000/fpsLimit&&!busy&&
-    video.readyState>=2){
-
-  lastTime=time;
-  busy=true;
-
-  try{
-   await faceAI.send({image:video});
-   if(running)await poseAI.send({image:video});
-  }catch(e){
-   console.log("AI:",e);
-  }
-
-  busy=false;
- }
-
- if(running)requestAnimationFrame(loop);
-}
-
-function drawAll(){
- if(!video.videoWidth)return;
-
- resizeCanvas();
- ctx.clearRect(0,0,canvas.width,canvas.height);
-
- // FACE BOUNDING BOX + DOTS
- if(facePoints){
-  const xs=facePoints.map(p=>p.x*canvas.width);
-  const ys=facePoints.map(p=>p.y*canvas.height);
-
-  const x1=Math.min(...xs);
-  const x2=Math.max(...xs);
-  const y1=Math.min(...ys);
-  const y2=Math.max(...ys);
-
-  ctx.strokeStyle="#00eaff";
-  ctx.lineWidth=3;
-  ctx.strokeRect(x1,y1,x2-x1,y2-y1);
-
-  ctx.fillStyle="#00eaff";
-
-  for(let i=0;i<facePoints.length;i+=2){
-   const p=facePoints[i];
-   ctx.beginPath();
-   ctx.arc(p.x*canvas.width,p.y*canvas.height,
-    1.8,0,Math.PI*2);
-   ctx.fill();
-  }
-
-  ctx.font="bold 15px Arial";
-  ctx.fillText("FACE ESP",x1,Math.max(18,y1-8));
- }
-
- // BODY SKELETON
- if(posePoints){
-  ctx.lineWidth=3;
-  ctx.strokeStyle="#00ff9d";
-
-  if(typeof POSE_CONNECTIONS!=="undefined"){
-   for(const [a,b] of POSE_CONNECTIONS){
-    const p=posePoints[a];
-    const q=posePoints[b];
-
-    if(!p||!q)continue;
-    if((p.visibility??1)<0.4||
-       (q.visibility??1)<0.4)continue;
-
-    ctx.beginPath();
-    ctx.moveTo(p.x*canvas.width,p.y*canvas.height);
-    ctx.lineTo(q.x*canvas.width,q.y*canvas.height);
-    ctx.stroke();
-   }
-  }
-
-  ctx.fillStyle="#ffdc40";
-
-  posePoints.forEach(p=>{
-   if((p.visibility??1)<0.4)return;
-
-   ctx.beginPath();
-   ctx.arc(p.x*canvas.width,
-    p.y*canvas.height,4,0,Math.PI*2);
-   ctx.fill();
-  });
- }
-}
-
-function updateFace(){
- const el=document.getElementById("face");
- const count=document.getElementById("points");
-
- if(facePoints){
-  el.textContent="ĐÃ NHẬN DIỆN";
-  count.textContent=facePoints.length;
- }else{
-  el.textContent="KHÔNG THẤY";
-  count.textContent="0";
- }
-}
-
-function updateBody(){
- document.getElementById("body").textContent=
-  posePoints?"ĐÃ NHẬN DIỆN":"KHÔNG THẤY";
-
- document.getElementById("joints").textContent=
-  posePoints?posePoints.filter(
-   p=>(p.visibility??1)>=0.4
-  ).length:"0";
-}
-
-function capture(){
- if(!stream){
-  alert("Hãy bật camera trước");
-  return;
- }
-
- const output=document.createElement("canvas");
- output.width=video.videoWidth;
- output.height=video.videoHeight;
-
- const c=output.getContext("2d");
- c.drawImage(video,0,0);
- c.drawImage(canvas,0,0);
-
- const a=document.createElement("a");
- a.href=output.toDataURL("image/png");
- a.download="NCB-ESP-SCAN.png";
- a.click();
-}
-
-function stopCamera(){
- running=false;
-
- if(stream){
-  stream.getTracks().forEach(t=>t.stop());
-  stream=null;
- }
-
- video.srcObject=null;
- facePoints=null;
- posePoints=null;
- oldFace=null;
- oldPose=null;
-
- ctx.clearRect(0,0,canvas.width,canvas.height);
-
- document.getElementById("face").textContent="--";
- document.getElementById("body").textContent="--";
- document.getElementById("points").textContent="0";
- document.getElementById("joints").textContent="0";
-
- statusText.textContent="CAMERA ĐÃ TẮT";
-}
-
+init();
 </script>
 </body>
 </html>
